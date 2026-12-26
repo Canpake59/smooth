@@ -190,6 +190,8 @@ pub struct Bar {
     pub apps_on: AppsOn,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
+    /// Float just Start when the other panels expand in place.
+    pub start_at_button: bool,
     pub hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
@@ -344,6 +346,7 @@ impl Default for Bar {
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
+            start_at_button: false,
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
@@ -497,9 +500,11 @@ mod tests {
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
+        assert!(!c.bar.start_at_button);
         c.bar.floating_panels = true;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
+        c.bar.start_at_button = true;
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 
