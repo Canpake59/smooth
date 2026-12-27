@@ -81,6 +81,16 @@ pub fn dualsense(report: &[u8]) -> Option<(u8, bool)> {
     Some((percent, charging))
 }
 
+/// Is `report` what a Logitech device says to `asked`? `Some(Err(()))` when it says no. Anything else is for another
+/// question: one that sleeps answers late, and other programs ask things too. So every question carries its own number.
+pub fn hidpp_answer<'a>(asked: &[u8], report: &'a [u8]) -> Option<Result<&'a [u8], ()>> {
+    let (ask, got) = (asked.get(1..4)?, report.get(1..5)?);
+    if got[..3] == *ask {
+        return Some(Ok(&report[4..]));
+    }
+    (got[0] == ask[0] && matches!(got[1], 0x8F | 0xFF) && got[2..4] == ask[1..3]).then_some(Err(()))
+}
+
 pub fn hidpp_unified(p: &[u8]) -> Option<(u8, bool)> {
     if p.len() < 3 {
         return None;
@@ -174,6 +184,14 @@ fn key_name(name: &str) -> String {
 pub fn merge(mut cells: Vec<Cell>) -> Vec<Cell> {
     cells.retain(|c| !c.name.is_empty() && c.percent <= 100);
     cells.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    // An Xbox controller on Bluetooth is known twice, and there its real level is known.
+    let pads = cells.iter().filter(|c| c.id.starts_with("bt:") && c.kind == Kind::Gamepad && c.name.to_lowercase().contains("xbox")).count();
+    let mut twice = 0;
+    cells.retain(|c| {
+        let again = c.id.starts_with("xbox:") && twice < pads;
+        twice += again as usize;
+        !again
+    });
     let mut out: Vec<Cell> = vec![];
     for c in cells {
         if let Some(had) = out.iter_mut().find(|o| o.id == c.id || key_name(&o.name) == key_name(&c.name)) {
@@ -236,6 +254,20 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_is_not_taken_for_the_next_one() {
+        // Asked for one feature, then for another; what comes is about the first.
+        let (first, second) = ([0x11, 1, 0, 0x08, 0x10, 0x04], [0x11, 1, 0, 0x09, 0x10, 0x00]);
+        let late = [0x11, 1, 0, 0x08, 8, 0, 5];
+        assert_eq!(hidpp_answer(&second, &late), None);
+        assert_eq!(hidpp_answer(&first, &late), Some(Ok(&[8, 0, 5][..])));
+        // Nobody in this place, in the short and in the long form.
+        assert_eq!(hidpp_answer(&first, &[0x10, 1, 0x8F, 0, 0x08, 8, 0]), Some(Err(())));
+        assert_eq!(hidpp_answer(&first, &[0x11, 1, 0xFF, 0, 0x08, 2, 0]), Some(Err(())));
+        assert_eq!(hidpp_answer(&first, &[0x10, 2, 0x8F, 0, 0x08, 8, 0]), None);
+        assert_eq!(hidpp_answer(&first, &[0x10]), None);
+    }
+
+    #[test]
     fn logitech_and_razer_replies() {
         assert_eq!(hidpp_unified(&[72, 0, 0]), Some((72, false)));
         assert_eq!(hidpp_unified(&[0, 4, 1]), Some((60, true)));
@@ -265,6 +297,13 @@ mod tests {
         assert_eq!(got[0].percent, 40);
         assert_eq!(got[1].percent, 75);
         assert!(!got[1].coarse);
+    }
+
+    #[test]
+    fn an_xbox_controller_on_bluetooth_is_listed_once() {
+        let pad = |id: &str, name: &str, percent, coarse| Cell { id: id.into(), name: name.into(), kind: Kind::Gamepad, percent, charging: false, coarse };
+        let got = merge(vec![pad("bt:x", "Xbox Wireless Controller", 79, false), pad("xbox:0", "Xbox 1", 60, true), pad("xbox:1", "Xbox 2", 20, true)]);
+        assert_eq!(got.iter().map(|c| c.percent).collect::<Vec<_>>(), [20, 79]);
     }
 
     #[test]

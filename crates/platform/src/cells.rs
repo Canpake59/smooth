@@ -1,9 +1,10 @@
 use crate::hid::{self, Coll, Dev};
 use crate::Post;
 use smooth_core::cells::{self, Cell, Kind};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Sender};
+use std::time::{Duration, Instant};
 use windows::core::*;
-use windows::Devices::Enumeration::*;
 use windows::Win32::System::LibraryLoader::*;
 
 pub fn start(post: Post<Vec<Cell>>) -> Sender<()> {
@@ -38,33 +39,13 @@ fn push(out: &mut Vec<Cell>, id: String, name: String, kind: Kind, percent: u8, 
     out.push(Cell { id, name, kind, percent, charging, coarse });
 }
 
+/// Windows remembers the last level of a device that is switched off, so only those that are connected count.
 fn bluetooth(out: &mut Vec<Cell>) {
-    const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
-    let props: windows_collections::IIterable<HSTRING> = vec![BATTERY.clone()].into();
-    let Ok(all) =
-        DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(h!("System.Devices.DeviceInstanceId:~<\"BTH\""), &props, DeviceInformationKind::Device).and_then(|a| a.join())
-    else {
-        return;
-    };
-    for d in all {
-        let Ok(name) = d.Name().map(|n| n.to_string()) else { continue };
-        let Some(v) = d.Properties().ok().and_then(|p| p.Lookup(BATTERY).ok()).and_then(|v| v.cast::<windows::Foundation::IReference<u8>>().ok()).and_then(|v| v.Value().ok()) else {
-            continue;
-        };
-        if let Some(p) = cells::generic_level(v.min(100), false) {
-            let kind = cells::kind_from_name(&name);
-            push(out, format!("bt:{name}"), clean(&name), kind, p, false, false);
-        }
+    for d in crate::net::paired().into_iter().filter(|d| d.connected) {
+        let Some(percent) = d.battery.and_then(|b| cells::generic_level(b, false)) else { continue };
+        let kind = cells::kind_from_name(&d.name);
+        push(out, format!("bt:{}", d.name), d.name, kind, percent, false, false);
     }
-}
-
-fn clean(name: &str) -> String {
-    for suf in [" Hands-Free AG", " Hands-Free", " Avrcp Transport", " Stereo", " Audio Gateway"] {
-        if let Some(n) = name.strip_suffix(suf) {
-            return n.to_string();
-        }
-    }
-    name.to_string()
 }
 
 fn playstation(hid: &[Coll], out: &mut Vec<Cell>) {
@@ -110,37 +91,30 @@ fn logitech(hid: &[Coll], out: &mut Vec<Cell>) {
 }
 
 fn hidpp(short: &Dev, long: Option<&Dev>, idx: u8, coll: &Coll) -> Option<(u8, bool, String, Kind)> {
-    let feature = |id: u16| hidpp_call(short, long, idx, 0x00, 0x00, &[(id >> 8) as u8, id as u8]).and_then(|p| p.first().copied()).filter(|i| *i != 0);
-    let mut percent = None;
-    let mut charging = false;
-    if let Some(f) = feature(0x1004) {
-        if let Some(p) = hidpp_call(short, long, idx, f, 0x10, &[]) {
-            if let Some((v, c)) = cells::hidpp_unified(&p) {
-                percent = Some(v);
-                charging = c;
-            }
-        }
-    }
-    if percent.is_none() {
-        if let Some(f) = feature(0x1000) {
-            if let Some(p) = hidpp_call(short, long, idx, f, 0x00, &[]) {
-                if let Some((v, c)) = cells::hidpp_status(&p) {
-                    percent = Some(v);
-                    charging = c;
-                }
-            }
-        }
-    }
-    let percent = percent?;
+    let ask = |feat: u8, func: u8, params: &[u8]| match hidpp_call(short, long, idx, feat, func, params) {
+        Said::This(p) => Some(p),
+        _ => None,
+    };
+    let feature = |id: u16| ask(0x00, 0x00, &id.to_be_bytes()).and_then(|p| p.first().copied()).filter(|i| *i != 0);
+    // One question finds out whether anybody is there, so that an empty place is not waited for again and again.
+    let unified = match hidpp_call(short, long, idx, 0x00, 0x00, &0x1004u16.to_be_bytes()) {
+        Said::This(p) => p.first().copied().filter(|i| *i != 0),
+        Said::No => None,
+        Said::Nothing => return None,
+    };
+    let (percent, charging) = match unified {
+        Some(f) => cells::hidpp_unified(&ask(f, 0x10, &[])?)?,
+        None => cells::hidpp_status(&ask(feature(0x1000)?, 0x00, &[])?)?,
+    };
     let mut name = coll.product.clone();
     let mut kind = cells::kind_from_hid(coll.page, coll.usage);
     if let Some(f) = feature(0x0005) {
-        if let Some(p) = hidpp_call(short, long, idx, f, 0x00, &[]) {
+        if let Some(p) = ask(f, 0x00, &[]) {
             let n = *p.first().unwrap_or(&0) as usize;
             let mut got = String::new();
             let mut at = 0u8;
             while got.len() < n && at < 32 {
-                let Some(chunk) = hidpp_call(short, long, idx, f, 0x10, &[at]) else { break };
+                let Some(chunk) = ask(f, 0x10, &[at]) else { break };
                 for b in &chunk {
                     if *b == 0 || got.len() >= n {
                         break;
@@ -148,7 +122,7 @@ fn hidpp(short: &Dev, long: Option<&Dev>, idx: u8, coll: &Coll) -> Option<(u8, b
                     got.push(*b as char);
                     at = at.saturating_add(1);
                 }
-                if chunk.iter().all(|b| *b == 0) {
+                if chunk.first().is_none_or(|b| *b == 0) {
                     break;
                 }
             }
@@ -156,7 +130,7 @@ fn hidpp(short: &Dev, long: Option<&Dev>, idx: u8, coll: &Coll) -> Option<(u8, b
                 name = got;
             }
         }
-        if let Some(p) = hidpp_call(short, long, idx, f, 0x20, &[]) {
+        if let Some(p) = ask(f, 0x20, &[]) {
             kind = match p.first().copied().unwrap_or(255) {
                 0 | 2 => Kind::Keyboard,
                 3..=5 => Kind::Mouse,
@@ -172,41 +146,41 @@ fn hidpp(short: &Dev, long: Option<&Dev>, idx: u8, coll: &Coll) -> Option<(u8, b
     Some((percent, charging, name, cells::kind_of(kind, "")))
 }
 
-fn hidpp_call(short: &Dev, long: Option<&Dev>, idx: u8, feat: u8, func: u8, params: &[u8]) -> Option<Vec<u8>> {
-    let long = long.filter(|_| true);
-    let use_long = long.is_some();
-    let dev = if use_long { long.unwrap() } else { short };
-    let mut msg = vec![0u8; if use_long { 20 } else { 7 }];
-    msg[0] = if use_long { 0x11 } else { 0x10 };
-    msg[1] = idx;
-    msg[2] = feat;
-    msg[3] = func | 0x0D;
-    for (i, b) in params.iter().enumerate() {
-        if 4 + i < msg.len() {
-            msg[4 + i] = *b;
-        }
+enum Said {
+    This(Vec<u8>),
+    No,
+    /// Nobody there, or fast asleep.
+    Nothing,
+}
+
+fn hidpp_call(short: &Dev, long: Option<&Dev>, idx: u8, feat: u8, func: u8, params: &[u8]) -> Said {
+    // Not those that the programs of Logitech use.
+    static NUMBER: AtomicU8 = AtomicU8::new(0);
+    let number = 8 + NUMBER.fetch_add(1, Relaxed) % 8;
+    let mut msg = vec![0u8; if long.is_some() { 20 } else { 7 }];
+    msg[..4].copy_from_slice(&[if long.is_some() { 0x11 } else { 0x10 }, idx, feat, func | number]);
+    for (to, b) in msg[4..].iter_mut().zip(params) {
+        *to = *b;
     }
+    let dev = long.unwrap_or(short);
     if !dev.write(&msg) && !dev.set_feature(&msg) {
-        return None;
+        return Said::Nothing;
     }
-    let mut buf = vec![0u8; 20];
-    for _ in 0..8 {
-        let n = dev.read(&mut buf, 80).or_else(|| {
-            buf.fill(0);
-            buf[0] = msg[0];
-            dev.get_input(&mut buf).then_some(buf.len())
-        })?;
-        if n < 4 {
-            continue;
-        }
-        if buf[1] == idx && buf[2] == feat && buf[3] & 0x0F == 0x0D {
-            return Some(buf[4..n.min(buf.len())].to_vec());
-        }
-        if buf[2] == 0x8F || buf[2] == 0xFF {
-            return None;
+    // A keyboard needs more than a second to wake up.
+    let until = Instant::now() + Duration::from_millis(1800);
+    let mut buf = [0u8; 20];
+    while Instant::now() < until {
+        // A receiver says in the short form that nobody is there, also when it was asked in the long one.
+        for d in long.into_iter().chain([short]) {
+            let Some(n) = d.read(&mut buf, 20) else { continue };
+            match cells::hidpp_answer(&msg, &buf[..n.min(buf.len())]) {
+                Some(Ok(p)) => return Said::This(p.to_vec()),
+                Some(Err(())) => return Said::No,
+                None => {}
+            }
         }
     }
-    None
+    Said::Nothing
 }
 
 fn razer(hid: &[Coll], out: &mut Vec<Cell>) {

@@ -4,7 +4,7 @@ use windows::Win32::Devices::HumanInterfaceDevice::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 #[derive(Clone, Debug)]
 pub struct Coll {
@@ -103,8 +103,10 @@ impl Dev {
             let h = CreateFileW(&HSTRING::from(path), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)
                 .or_else(|_| CreateFileW(&HSTRING::from(path), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None))
                 .ok()?;
-            let event = CreateEventW(None, true, false, PCWSTR::null()).ok()?;
-            Some(Dev { h, event })
+            // Closed with the rest when there is no event.
+            let mut dev = Dev { h, event: HANDLE::default() };
+            dev.event = CreateEventW(None, true, false, PCWSTR::null()).ok()?;
+            Some(dev)
         }
     }
     pub fn feature_only(path: &str) -> Option<Dev> {
@@ -145,10 +147,10 @@ impl Dev {
                 return None;
             }
             if WaitForSingleObject(self.event, ms) != WAIT_OBJECT_0 {
-                let _ = CancelIo(self.h);
-                return None;
+                let _ = CancelIoEx(self.h, Some(&ov));
             }
-            GetOverlappedResult(self.h, &ov, &mut n, false).ok()?;
+            // Windows writes to `ov` and the buffer until the request is over, also when it was cancelled. Only then may they go.
+            GetOverlappedResult(self.h, &ov, &mut n, true).ok()?;
             Some(n as usize)
         }
     }
