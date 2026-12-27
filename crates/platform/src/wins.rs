@@ -423,21 +423,26 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
     }
 }
-/// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
-pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
+/// What is visible of a window on this monitor.
+fn seen_on(h: isize, monitor: isize) -> Option<RECT> {
     unsafe {
         let w = hwnd(h);
         // A maximised window hangs a little over the edges, into the next monitor.
         if IsZoomed(w).as_bool() && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize != monitor {
-            return false;
+            return None;
         }
         let mut q = RECT::default();
         // Without the invisible edges that are there to be grabbed.
-        if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_err() && GetWindowRect(w, &mut q).is_err() {
-            return false;
-        }
-        q.left < r && q.right > l && q.top < b && q.bottom > t
+        let ok = DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_ok() || GetWindowRect(w, &mut q).is_ok();
+        ok.then_some(q)
     }
+}
+/// The span a window has in this part of a monitor (`left, top, right, bottom`), if it reaches into it.
+pub fn span(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> Option<(i32, i32)> {
+    seen_on(h, monitor).filter(|q| q.left < r && q.right > l && q.top < b && q.bottom > t).map(|q| (q.left, q.right))
+}
+pub fn reaches(h: isize, monitor: isize, part: (i32, i32, i32, i32)) -> bool {
+    span(h, monitor, part).is_some()
 }
 fn is_shell_overlay(class: &str, exe: &str) -> bool {
     if matches!(class, "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging") {

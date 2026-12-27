@@ -88,6 +88,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-filled" => {
+            st.cfg.bar.fill = true;
+            return Some(vec![]);
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -468,10 +472,21 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         match list.first() {
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
+                if st.cfg.bar.fill {
+                    let r = layout::strip(st, ctx).offset(0.0, h - ctx.h);
+                    p.fill_gradient(r, 0.0, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+                    p.fill(rect(r.x, r.y, r.w, 1.0), 0.0, st.pal.rim);
+                }
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    if st.cfg.bar.fill {
+                        let q = layout::radius(st, &what, r.h);
+                        p.fill(r, q, st.pal.card);
+                        p.stroke(r, q, 1.0, st.pal.rim.alpha(st.pal.rim.a * smooth_compose::glass::INLAID_RIM));
+                    } else {
+                        glass(p, st, r, views::radius(&what, r.h));
+                    }
                     view(p, st, ctx, &what, r);
                 }
             }

@@ -112,9 +112,29 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
     }
 }
 
+/// How much of `from..to` these spans cover together. They may overlap.
+pub fn covered(mut spans: Vec<(i32, i32)>, from: i32, to: i32) -> i32 {
+    spans.sort_unstable();
+    let (mut at, mut sum) = (from, 0);
+    for (l, r) in spans {
+        let (l, r) = (l.max(at), r.min(to));
+        if r > l {
+            sum += r - l;
+            at = r;
+        }
+    }
+    sum
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_side_by_side_cover_an_edge_together() {
+        assert_eq!(covered(vec![(50, 100), (0, 50)], 0, 100), 100);
+        assert_eq!(covered(vec![(-8, 60), (40, 70), (10, 20)], 0, 100), 70);
+        assert_eq!(covered(vec![(120, 200), (30, 30)], 0, 100), 0);
+    }
     #[test]
     fn a_dropped_window_stays_on_its_screen() {
         let work = rect(-1920.0, 360.0, 1920.0, 1040.0);

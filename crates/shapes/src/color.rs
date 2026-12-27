@@ -72,6 +72,35 @@ impl Color {
     }
 }
 
+/// The colours of a picture from left to right, in `n` parts that run into each other.
+pub fn along(rgba: &[u8], w: usize, n: usize) -> Vec<Color> {
+    let mut sums = vec![[0u32; 4]; n];
+    for (i, p) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        let s = &mut sums[i % w * n / w];
+        *s = [s[0] + p[0] as u32, s[1] + p[1] as u32, s[2] + p[2] as u32, s[3] + 1];
+    }
+    let mean = |s: &[u32; 4], k: usize| s[k] as f32 / s[3].max(1) as f32 / 255.0;
+    let v: Vec<_> = sums.iter().map(|s| Color { r: mean(s, 0), g: mean(s, 1), b: mean(s, 2), a: 1.0 }).collect();
+    (0..n).map(|i| v[i.saturating_sub(1)].mix(v[(i + 1).min(n - 1)], 0.5).mix(v[i], 0.5)).collect()
+}
+
+/// The glow of a colour on what lies next to it. It keeps the hue, but stays dark in the dark theme and light in the
+/// light one, so that what is written on it can be read, and a step away from the colour itself.
+pub fn glow(c: Color, dark: bool) -> Color {
+    let (h, s, l) = c.hsl();
+    // Next to white the tiniest cast counts as fully saturated.
+    let cast = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+    let s = (s * (cast / 0.06).min(1.0) * 1.1).min(0.5);
+    let step = |l: f32| if l < 0.18 { l + 0.06 } else { 0.24 + (l - 0.18) * 0.1 };
+    let mut l = if dark { step(l) } else { 1.0 - step(1.0 - l) };
+    let (ink, away) = if dark { (rgb(0xffffff), -0.02) } else { (rgb(0x000000), 0.02) };
+    // Yellow is far brighter than blue at the same lightness.
+    while Color::from_hsl(h, s, l).contrast(ink) < 7.0 && (0.1..0.9).contains(&l) {
+        l += away;
+    }
+    Color::from_hsl(h, s, l)
+}
+
 /// The hue covering the most of an image, weighted towards colours that read as colours.
 /// `None` for a grey image.
 pub fn accent(rgba: &[u8]) -> Option<Color> {
@@ -208,6 +237,30 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_glow_can_be_written_on_and_told_from_its_window() {
+        for dark in [true, false] {
+            let p = Palette::new(dark, rgb(0x7aa2f7), 0.62);
+            for i in 0..16 * 16 * 16u32 {
+                let c = rgb((i >> 8) * 0x110000 + ((i >> 4) & 15) * 0x1100 + (i & 15) * 0x11);
+                let g = glow(c, dark);
+                assert!(g.contrast(p.text) >= 4.5, "{} on {}", p.text.hex(), g.hex());
+            }
+        }
+        // Windows are mostly nearly black or nearly white.
+        for (c, dark) in [(0x000000, true), (0x171d25, true), (0x1e1f22, true), (0xffffff, true), (0xffffff, false), (0xf3f3f3, false), (0x171d25, false)] {
+            let (a, b) = (rgb(c).hsl().2, glow(rgb(c), dark).hsl().2);
+            assert!((a - b).abs() > 0.05, "{c:06x}: {a} {b}");
+        }
+    }
+    #[test]
+    fn the_colours_along_an_edge_run_into_each_other() {
+        let px = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
+        // Two rows, black on the left and white on the right.
+        let row = [[px(0); 4].concat(), [px(0xffffff); 4].concat()].concat();
+        let v = along(&[row.clone(), row].concat(), 8, 4);
+        assert_eq!(v.iter().map(|c| c.hex()).collect::<Vec<_>>(), ["#000000", "#404040", "#bfbfbf", "#ffffff"]);
+    }
     #[test]
     fn hsl_round_trip() {
         for c in [0x336699, 0xffcc00, 0x10ff80, 0x7f7f7f, 0xd76689] {

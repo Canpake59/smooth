@@ -44,6 +44,8 @@ pub enum Tick {
     Windows,
     /// Is anything covering a screen?
     Look,
+    /// What colours do the windows at the strip have now?
+    Glow,
     Cover,
     Tip,
     /// The pointer left a preview.
@@ -226,6 +228,8 @@ pub struct App {
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
+    /// Somebody is looking at the colours next to the strips.
+    glowing: bool,
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
@@ -326,6 +330,7 @@ impl App {
             sketch: None,
             taking: None,
             reveal: false,
+            glowing: false,
             apps_at: None,
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
@@ -610,6 +615,7 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
+            Tick::Glow => self.glow(),
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
@@ -987,6 +993,20 @@ impl App {
                 if self.game {
                     self.after(Tick::Windows, 40);
                 }
+                if self.st.cfg.bar.fill && self.st.cfg.bar.fill_matches {
+                    // By then it has been drawn.
+                    self.after(Tick::Glow, 120);
+                }
+            }
+            Msg::Glow(list) => {
+                self.glowing = false;
+                if self.st.cfg.bar.fill && self.st.cfg.bar.fill_matches {
+                    for (id, cols) in list {
+                        if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) {
+                            s.glow(&self.st, &cols);
+                        }
+                    }
+                }
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Bubble(h)) => {
@@ -1346,7 +1366,7 @@ impl App {
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
-        wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
+        wins::FOLLOW.store(c.bar.hide == Hide::Covered || c.bar.fill && c.bar.fill_matches, Relaxed);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
             s.reserve(&self.st, on);
@@ -1497,6 +1517,40 @@ impl App {
             self.close(false);
         }
         self.aside();
+        self.glow();
+    }
+    /// Windows that end at the strip glow on it. What they show changes without anyone telling, so while there
+    /// are any, somebody has to look.
+    fn glow(&mut self) {
+        let on = self.st.cfg.bar.fill && self.st.cfg.bar.fill_matches;
+        let st = &self.st;
+        let (mut any, mut ask) = (false, vec![]);
+        for s in &mut self.screens {
+            let id = s.m.id;
+            if on && s.side != Side::Here {
+                // Nobody sees it.
+                continue;
+            }
+            let row = s.beside(st, 0.0);
+            let spans = || st.wins.iter().filter(|w| !w.minimized).filter_map(|w| wins::span(w.hwnd, id, row)).collect();
+            // A small window at the edge is not what the eye sees next to the strip.
+            if !on || smooth_core::layout::covered(spans(), row.0, row.2) * 10 < (row.2 - row.0) * 6 {
+                s.glow(st, &[]);
+                continue;
+            }
+            any = true;
+            // What is ours would be in the picture.
+            let open = [&self.shown.panel, &self.shown.menu].into_iter().flatten().any(|p| p.monitor == id);
+            if !open && self.shown.cargo.is_none() {
+                ask.push((id, s.beside(st, 140.0)));
+            }
+        }
+        if any {
+            self.later(Tick::Glow, 1000);
+        }
+        if !ask.is_empty() && !std::mem::replace(&mut self.glowing, true) {
+            jobs::glow(&self.link, ask);
+        }
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
@@ -2138,6 +2192,10 @@ impl App {
         };
         if g(&was) != g(&now) {
             self.take_over();
+            self.look_around();
+        }
+        if (was.bar.fill, was.bar.fill_matches) != (now.bar.fill, now.bar.fill_matches) {
+            self.reserve();
             self.look_around();
         }
         if !now.alerts.shots || !now.feeds.clipboard {

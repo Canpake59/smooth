@@ -6,9 +6,11 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
+use smooth_compose::glass::Shape;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Thumbs};
+use smooth_core::color::{glow, Color};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -21,6 +23,11 @@ use windows::core::*;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
+
+/// How long the glow on the strip takes to come or go, and to pass from one colour to another. It should be
+/// noticed only afterwards.
+const APPEARS: Duration = Duration::from_millis(700);
+const DRIFTS: Duration = Duration::from_millis(2200);
 
 /// Something open on a screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +148,10 @@ pub struct Overlay {
     bars: ContainerVisual,
     panels: ContainerVisual,
     touch: Touch,
+    /// Fills the strip along the edge, behind the islands.
+    band: Option<(Glass, Carrier)>,
+    /// The glow of the window that ends at it, from left to right. Empty without one.
+    glow: Vec<Color>,
     style: GlassStyle,
     wall: Option<Layer>,
     lens: Lens,
@@ -210,6 +221,8 @@ impl Overlay {
             bars,
             panels,
             touch,
+            band: None,
+            glow: vec![],
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
             wall: None,
             lens: Lens::new(gfx)?,
@@ -276,6 +289,9 @@ impl Overlay {
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
         }
+        if let Some((g, _)) = &self.band {
+            g.style(&self.style, &st.pal)?;
+        }
         self.target = None;
         Ok(())
     }
@@ -315,8 +331,92 @@ impl Overlay {
         self.strip_at = None;
     }
 
+    /// Fill the strip along the edge, or clear it.
+    fn fill(&mut self, st: &State) -> Result<()> {
+        if st.cfg.bar.fill == self.band.is_some() {
+            return Ok(());
+        }
+        let all = self.bars.Parent()?.Children()?;
+        if let Some((_, c)) = self.band.take() {
+            return all.Remove(&c.visual);
+        }
+        let g = Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
+        g.flat()?;
+        g.style(&self.style, &st.pal)?;
+        // The rim should be seen only where windows begin, so the other sides lie off the screen.
+        let (r, off) = (px(layout::strip(st, self.ctx), self.scale), 4.0);
+        // Some windows end a pixel early when the scaling of the screen is not a whole number. No wallpaper should show there.
+        let lap = self.scale.ceil();
+        let y = if st.cfg.bar.edge == Edge::Bottom { r.y - lap } else { r.y - off };
+        g.move_to(Shape { rect: rect(r.x - off, y, r.w + 2.0 * off, r.h + lap + off), radius: 1.0 }, None)?;
+        g.coat(&self.glow, Duration::ZERO)?;
+        g.show()?;
+        let c = Carrier::new(&self.gfx, &g)?;
+        if self.side != Side::Here {
+            c.stow()?;
+        }
+        all.InsertBelow(&c.visual, &self.bars)?;
+        self.band = Some((g, c));
+        Ok(())
+    }
+
+    /// What is next to the strip, on the desktop, as deep as `depth`.
+    pub fn beside(&self, st: &State, depth: f32) -> (i32, i32, i32, i32) {
+        let (m, h) = (&self.m, (layout::STRIP * self.scale).round() as i32);
+        // Clear of the line around a window, and of what the strip laps over.
+        let (from, d) = (h + self.scale.ceil() as i32 + 3, ((depth * self.scale) as i32).max(1));
+        match st.cfg.bar.edge {
+            Edge::Bottom => (m.x, m.y + m.h - from - d, m.x + m.w, m.y + m.h - from),
+            Edge::Top => (m.x, m.y + from, m.x + m.w, m.y + from + d),
+        }
+    }
+    /// Let these colours glow on the strip, or give it its glass back with none.
+    pub fn glow(&mut self, st: &State, cols: &[Color]) {
+        let to: Vec<_> = cols.iter().map(|c| glow(*c, st.pal.dark)).collect();
+        // What can hardly be told apart is not worth a movement.
+        let close = |(a, b): (&Color, &Color)| [a.r - b.r, a.g - b.g, a.b - b.b].iter().all(|d| d.abs() < 0.012);
+        if self.glow.len() == to.len() && self.glow.iter().zip(&to).all(close) {
+            return;
+        }
+        let time = if self.glow.is_empty() || to.is_empty() { APPEARS } else { DRIFTS };
+        self.glow = to;
+        if let Some((g, _)) = &self.band {
+            let _ = g.coat(&self.glow, time);
+        }
+        let _ = self.dress(st, time, time);
+    }
+    /// What glows on the strip below or above a place, from left to right.
+    fn glow_at(&self, r: Rect) -> Vec<Color> {
+        let Some(last) = self.glow.len().checked_sub(1) else { return vec![] };
+        let at = |x: f32| {
+            let f = (x / self.ctx.w).clamp(0.0, 1.0) * last as f32;
+            let i = f as usize;
+            self.glow[i].mix(self.glow[(i + 1).min(last)], f - i as f32)
+        };
+        [r.x, r.cx(), r.right()].map(at).to_vec()
+    }
+    /// All that is open has the colours of the strip next to it. What is new has them from the start, `time` is
+    /// for the rest, and `turn` for islands on their way from the strip into a panel or back.
+    fn dress(&self, st: &State, time: Duration, turn: Duration) -> Result<()> {
+        for (_, s) in &self.bar {
+            // The strip itself is seen through a plate.
+            let plate = st.cfg.bar.fill && matches!(s.what, What::Island(_));
+            s.glass.coat(&if plate { vec![] } else { self.glow_at(s.rect) }, turn)?;
+        }
+        for s in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten() {
+            s.glass.coat(&self.glow_at(s.rect), time)?;
+        }
+        Ok(())
+    }
+
+    /// Is this point on the filled strip?
+    pub fn on_strip(&self, st: &State, x: f32, y: f32) -> bool {
+        st.cfg.bar.fill && self.side == Side::Here && layout::strip(st, self.ctx).contains(x, y)
+    }
+
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
+        self.fill(st)?;
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
@@ -343,6 +443,19 @@ impl Overlay {
                 p.1.x = x - p.1.w / 2.0;
             }
         }
+        let ctx = self.ctx;
+        let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
+        let rect_of = |p: &Panel| {
+            let s = views::size(st, &sh, ctx, &p.what);
+            match &p.what {
+                w if in_the_middle(w) => layout::middle(ctx, s),
+                What::Menu(_) => layout::at(st, ctx, p.from.x, p.from.y, s),
+                // Magnified apps reach above the bar.
+                What::Tip(_) => layout::above(st, ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
+                w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, ctx, p.from, s),
+                _ => layout::above(st, ctx, p.from, s, 10.0),
+            }
+        };
         let bottom = st.cfg.bar.edge == Edge::Bottom;
         let edge = if bottom { (0.5, 1.0) } else { (0.5, 0.0) };
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -350,6 +463,8 @@ impl Overlay {
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
 
+        // On the filled strip the islands are plates in its glass. What has grown into a panel has glass of its own.
+        let on_strip = |w: &What| st.cfg.bar.fill && matches!(w, What::Island(_));
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
@@ -380,6 +495,7 @@ impl Overlay {
                 }
                 None => {
                     let s = Surface::new(&cx, &self.style, size, &what, *r, edge)?;
+                    s.glass.inlay(on_strip(&what), &st.pal, Duration::ZERO)?;
                     let c = Carrier::new(&self.gfx, &s.glass)?;
                     self.bars.Children()?.InsertAtTop(&c.visual)?;
                     if first || !self.side.shows(*i) {
@@ -392,6 +508,9 @@ impl Overlay {
                     self.bar.push((*i, s));
                 }
             }
+        }
+        for (_, s) in &self.bar {
+            s.glass.inlay(on_strip(&s.what), &st.pal, motion.popover())?;
         }
         for (i, s) in old {
             s.glass.pop_out(motion.popover())?;
@@ -406,20 +525,9 @@ impl Overlay {
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
-        let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
-        let rect_of = |p: &Panel| {
-            let s = views::size(st, &sh, cx.ctx, &p.what);
-            match &p.what {
-                w if in_the_middle(w) => layout::middle(cx.ctx, s),
-                What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
-                // Magnified apps reach above the bar.
-                What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
-                _ => layout::above(st, cx.ctx, p.from, s, 10.0),
-            }
-        };
+        let glows = [floating(&panel, false), floating(&panel, true), menu.clone(), tip.clone()].map(|p| p.map_or(vec![], |p| self.glow_at(rect_of(&p))));
         let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
-        for (slot, want, anchor) in slots {
+        for (n, (slot, want, anchor)) in slots.into_iter().enumerate() {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
@@ -431,6 +539,7 @@ impl Overlay {
                 (None, Some(p)) => {
                     let r = rect_of(&p);
                     let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    s.glass.coat(&glows[n], Duration::ZERO)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
@@ -450,6 +559,7 @@ impl Overlay {
             }
         }
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
+        self.dress(st, motion.popover(), motion.popover())?;
         if self.cargo.is_none() {
             self.pictures(motion);
         }
@@ -481,6 +591,7 @@ impl Overlay {
             (None, Some((what, r))) => {
                 // At once: it takes the place of what the pointer was on.
                 let s = Surface::new(&cx, &self.style, size, what, *r, (0.0, 0.0))?;
+                s.glass.coat(&self.glow_at(*r), Duration::ZERO)?;
                 self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                 s.glass.show()?;
                 self.cargo = Some(s);
@@ -591,6 +702,11 @@ impl Overlay {
     fn mask(&mut self, st: &State) {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
+        if st.cfg.bar.fill && self.side == Side::Here {
+            // Nothing behind it can be clicked by accident.
+            let r = px(layout::strip(st, self.ctx), k);
+            v.push((0, r.y as i32, self.m.w, r.bottom().ceil() as i32, 0));
+        }
         if self.side != Side::Here && !self.kept_off {
             // A thread at the edge brings the bar back.
             let strip = (2.0 * k).round().max(2.0) as i32;
@@ -604,7 +720,7 @@ impl Overlay {
         }
         for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
             let r = px(s.rect, k);
-            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
+            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (layout::radius(st, &s.what, s.rect.h) * k) as i32));
         }
         if v != self.region {
             let bounds = smooth_core::layout::input_bounds(&v, self.m.w, self.m.h);
@@ -760,6 +876,11 @@ impl Overlay {
             let alone = side == Side::Pill;
             self.unseen |= !was.shows(Island::Pill) && self.alone != alone;
             self.alone = alone;
+        }
+        if let Some((_, c)) = self.band.as_ref().filter(|_| (side == Side::Here) != (was == Side::Here)) {
+            let dy = if st.cfg.bar.edge == Edge::Bottom { layout::STRIP } else { -layout::STRIP } * self.scale;
+            let off = Away { x: 0.0, y: dy, scale: 1.0 };
+            let _ = if side == Side::Here { c.enter(off, motion.retreat(), Duration::ZERO, motion.content_out()) } else { c.leave(off, motion.sink(), Duration::ZERO, motion.popover()) };
         }
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
         if side == Side::Gone {

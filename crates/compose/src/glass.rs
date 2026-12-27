@@ -103,10 +103,19 @@ pub struct Glass {
     visible: Cell<bool>,
     pressed: Cell<bool>,
     lifted: Cell<f32>,
+    inlaid: Cell<bool>,
+    /// What is seen of it then.
+    plate: RefCell<Option<SpriteVisual>>,
+    /// Colours over the tint, from left to right.
+    coat: RefCell<Option<(SpriteVisual, Vec<CompositionColorGradientStop>)>>,
+    coated: RefCell<Vec<Color>>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
 }
+
+/// How much is left of the rim of a plate.
+pub const INLAID_RIM: f32 = 0.5;
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
 
@@ -179,6 +188,10 @@ impl Glass {
             visible: Cell::new(false),
             pressed: Cell::new(false),
             lifted: Cell::new(0.0),
+            inlaid: Cell::new(false),
+            plate: RefCell::new(None),
+            coat: RefCell::new(None),
+            coated: RefCell::new(vec![]),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
         })
@@ -199,6 +212,82 @@ impl Glass {
         let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(e)?;
         x.SetReferenceParameter(h!("g"), &self.props)?;
         Ok(x)
+    }
+
+    /// Without a shadow, for glass that ends where windows begin.
+    pub fn flat(&self) -> Result<()> {
+        self.shadow.SetIsVisible(false)
+    }
+    /// A plate let into other glass: a little lighter than what it lies on, with a faint edge. It has no
+    /// blur, tint or shadow of its own, because all of that would be there twice.
+    pub fn inlay(&self, on: bool, p: &Palette, time: Duration) -> Result<()> {
+        if self.inlaid.replace(on) == on {
+            return Ok(());
+        }
+        if on && self.plate.borrow().is_none() {
+            let v = self.gfx.compositor.CreateSpriteVisual()?;
+            v.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
+            v.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?)?;
+            v.SetBrush(&self.gfx.compositor.CreateColorBrushWithColor(ui_color(p.card))?)?;
+            v.SetOpacity(0.0)?;
+            self.tint.Parent()?.Children()?.InsertAbove(&v, &self.tint)?;
+            self.plate.replace(Some(v));
+        }
+        let (own, plate) = if on { (0.0, 1.0) } else { (1.0, 0.0) };
+        for v in [&self.shadow, &self.backdrop, &self.tint] {
+            fade(v, None, own, time, Duration::ZERO)?;
+        }
+        if let Some(v) = &*self.plate.borrow() {
+            fade(v, None, plate, time, Duration::ZERO)?;
+        }
+        fade(&self.rim, None, if on { INLAID_RIM } else { 1.0 }, time, Duration::ZERO)
+    }
+
+    /// Lay colours over the glass that run into each other from left to right, or take them off with none.
+    /// There are always as many.
+    pub fn coat(&self, cols: &[Color], time: Duration) -> Result<()> {
+        if self.coated.replace(cols.to_vec()) == cols {
+            return Ok(());
+        }
+        let c = &self.gfx.compositor;
+        let mut coat = self.coat.borrow_mut();
+        if cols.is_empty() {
+            if let Some((v, stops)) = &mut *coat {
+                // The next ones start afresh.
+                stops.clear();
+                fade(v, None, 0.0, time, Duration::ZERO)?;
+            }
+            return Ok(());
+        }
+        if coat.is_none() {
+            let v = c.CreateSpriteVisual()?;
+            v.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
+            v.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?)?;
+            v.SetOpacity(0.0)?;
+            self.tint.Parent()?.Children()?.InsertAbove(&v, &self.tint)?;
+            *coat = Some((v, vec![]));
+        }
+        let Some((v, stops)) = &mut *coat else { return Ok(()) };
+        if stops.is_empty() {
+            let b = c.CreateLinearGradientBrush()?;
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            b.SetEndPoint(Vector2 { X: 1.0, Y: 0.0 })?;
+            for (i, col) in cols.iter().enumerate() {
+                let s = c.CreateColorGradientStopWithOffsetAndColor(i as f32 / (cols.len() - 1).max(1) as f32, ui_color(*col))?;
+                b.ColorStops()?.Append(&s)?;
+                stops.push(s);
+            }
+            v.SetBrush(&b)?;
+            return fade(v, None, 1.0, time, Duration::ZERO);
+        }
+        for (s, col) in stops.iter().zip(cols) {
+            let a = c.CreateColorKeyFrameAnimation()?;
+            // Evenly: the next colours often come before these are reached.
+            a.InsertKeyFrameWithEasingFunction(1.0, ui_color(*col), &c.CreateLinearEasingFunction()?)?;
+            a.SetDuration(span(time))?;
+            s.StartAnimation(h!("Color"), &a)?;
+        }
+        Ok(())
     }
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
@@ -246,6 +335,9 @@ impl Glass {
         tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
         tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
         self.tint.SetBrush(&tint)?;
+        if let Some(v) = &*self.plate.borrow() {
+            v.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.card))?)?;
+        }
 
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;

@@ -190,6 +190,10 @@ pub struct Bar {
     pub apps_on: AppsOn,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
+    /// A strip of glass behind the islands, from one side of the screen to the other.
+    pub fill: bool,
+    /// The colours of the window that ends at it glow on it.
+    pub fill_matches: bool,
     pub hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
@@ -344,6 +348,8 @@ impl Default for Bar {
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
+            fill: false,
+            fill_matches: false,
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
@@ -498,6 +504,8 @@ mod tests {
         c.bar.pins = Some(vec!["a".into()]);
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         c.bar.floating_panels = true;
+        assert!(!c.bar.fill && !c.bar.fill_matches);
+        (c.bar.fill, c.bar.fill_matches) = (true, true);
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);

@@ -34,6 +34,8 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
+    /// The colours next to the strip, by screen.
+    Glow(Vec<(isize, Vec<Color>)>),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
@@ -525,6 +527,16 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
             })
             .collect();
         link.send(Msg::Wallpaper(small, accent, blurred));
+    });
+}
+
+/// The colours in these parts of the desktop, from left to right. Reading them can wait for the next frame, so not here.
+pub fn glow(link: &Link, parts: Vec<(isize, (i32, i32, i32, i32))>) {
+    let link = link.clone();
+    thread("glow", move || {
+        const N: usize = 9;
+        let colours = |part| Some(smooth_core::color::along(&os::image::screen(part, 4 * N as i32, 4)?.rgba(), 4 * N, N));
+        link.send(Msg::Glow(parts.into_iter().filter_map(|(id, part)| Some((id, colours(part)?))).collect()));
     });
 }
 

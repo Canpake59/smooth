@@ -249,6 +249,10 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
+            l.toggle(tr("Fill the whole edge"), tr("A strip behind the islands instead of the wallpaper"), cfg.bar.fill, |c| c.bar.fill ^= true);
+            if cfg.bar.fill {
+                l.toggle(tr("Match the window next to it"), tr("The strip takes its colour"), cfg.bar.fill_matches, |c| c.bar.fill_matches ^= true);
+            }
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the screen edge to bring it back"),

@@ -148,6 +148,24 @@ pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
     }
 }
 
+/// A part of the desktop (`left, top, right, bottom`), scaled down to `w`×`h`. Each pixel is the mean of what was there.
+pub fn screen((l, t, r, b): (i32, i32, i32, i32), w: i32, h: i32) -> Option<Pixels> {
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bits = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(dc, bits.into());
+        SetStretchBltMode(dc, HALFTONE);
+        let done = StretchBlt(dc, 0, 0, w, h, Some(screen), l, t, r - l, b - t, SRCCOPY).as_bool();
+        SelectObject(dc, old);
+        let p = from_hbitmap(bits).filter(|_| done);
+        let _ = DeleteObject(bits.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        p
+    }
+}
+
 /// Pixels of a GDI bitmap. Frees nothing.
 pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
     unsafe {

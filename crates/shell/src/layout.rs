@@ -1,5 +1,5 @@
 //! Where the islands of one screen go.
-use crate::state::State;
+use crate::state::{State, What};
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
@@ -12,6 +12,10 @@ pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
+
+/// The corners of a plate on the filled strip, and of what is in it, 4 units from its edge.
+pub const PLATE_ROUND: f32 = 12.0;
+pub const INNER_ROUND: f32 = PLATE_ROUND - 4.0;
 
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
@@ -62,7 +66,9 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     // Like everything next to a panel, it leaves when there is no room for both.
     placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
     let bottom = st.cfg.bar.edge == Edge::Bottom;
-    let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
+    // On a filled strip the row stands in the middle of it.
+    let depth = if st.cfg.bar.fill { STRIP / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
+    let line = if bottom { ctx.h - depth } else { depth };
     let place = |p: Placed<Island>| {
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
         let h = match grown {
@@ -74,6 +80,19 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
     };
     placed.into_iter().map(place).collect()
+}
+
+/// The strip along the edge, from one side of the screen to the other.
+pub fn strip(st: &State, ctx: Ctx) -> Rect {
+    rect(0.0, if st.cfg.bar.edge == Edge::Bottom { ctx.h - STRIP } else { 0.0 }, ctx.w, STRIP)
+}
+
+/// How round something is. Plates on the filled strip are less so: full circles do not go with its straight edge.
+pub fn radius(st: &State, w: &What, h: f32) -> f32 {
+    match w {
+        What::Island(_) if st.cfg.bar.fill => PLATE_ROUND,
+        _ => crate::views::radius(w, h),
+    }
 }
 
 /// Keep the whole row clear, even when a notification makes the pill taller.
@@ -183,6 +202,21 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+    #[test]
+    fn the_row_stands_in_the_middle_of_a_filled_strip() {
+        let sh = shared();
+        for edge in [Edge::Bottom, Edge::Top] {
+            let (mut ctx, mut st) = screen(1920.0, 1080.0);
+            st.cfg.bar.edge = edge;
+            st.cfg.bar.fill = true;
+            let strip = strip(&st, ctx);
+            assert_eq!((strip.x, strip.w, strip.h), (0.0, ctx.w, STRIP));
+            for (i, r) in islands(&st, &sh, &mut ctx, None) {
+                assert_eq!(r.cy(), strip.cy(), "{i:?}");
+                assert!(radius(&st, &What::Island(i), r.h) < r.h / 2.0, "a plate, not a pill");
             }
         }
     }
