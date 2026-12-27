@@ -174,6 +174,8 @@ pub enum Act {
     ShowDesktop,
     CloseWindow(isize),
     Media(os::media::Cmd),
+    /// Mute or deafen in that window of Discord: on or off.
+    Discord(isize, os::discord::Action, bool),
     Timer(i64),
     Focus,
     TimerPause,
@@ -372,6 +374,8 @@ pub struct State {
 
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
+    /// The switches of Discord, while its windows are looked at.
+    pub discord: Option<os::discord::Voice>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
@@ -462,6 +466,7 @@ impl State {
             wanted: Default::default(),
             track: None,
             players: vec![],
+            discord: None,
             cover: None,
             levels: Default::default(),
             sound: Default::default(),
@@ -590,6 +595,10 @@ impl State {
         } else {
             own
         }
+    }
+    /// Those of them that are Discord's own.
+    pub fn discord_on(&self, id: &str, monitor: isize) -> Vec<isize> {
+        self.windows_on(id, monitor).iter().filter(|w| os::discord::is_client(&w.exe)).map(|w| w.hwnd).collect()
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();

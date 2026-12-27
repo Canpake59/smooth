@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, discord, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -148,6 +148,12 @@ impl App {
                     }
                 }
                 let _ = self.to.media.send(c);
+            }
+            Act::Discord(window, action, on) => {
+                // Automatic checks leave the calls of the user alone.
+                if !self.run.hands_off {
+                    let _ = self.to.discord.send(discord::Cmd::Set(window, action, on, Instant::now()));
+                }
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),

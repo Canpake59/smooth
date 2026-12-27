@@ -155,6 +155,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
             What::Windows(id.into())
         }
+        "discord" | "discord-muted" | "discord-waiting" | "discord-media" => {
+            let id = "Discord";
+            let muted = name == "discord-muted";
+            st.discord = (name != "discord-waiting").then_some(os::discord::Voice { window: 501, muted, deafened: muted });
+            if name == "discord-media" {
+                st.players.push(os::media::Player { key: 1, app: id.into(), playing: true, can_play_pause: true, can_prev: true, can_next: true });
+            }
+            st.owner.insert(501, id.into());
+            st.wins.push(os::wins::Win { hwnd: 501, title: "General - Discord".into(), aumid: id.into(), exe: "Discord.exe".into(), pid: 1, minimized: true, monitor: 1 });
+            What::Windows(id.into())
+        }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
         "tray-quick" | "tray-pins" | "tray-bar" => {

@@ -123,6 +123,7 @@ struct Passing {
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
     pub media: Sender<media::Cmd>,
+    pub discord: Sender<os::discord::Cmd>,
     pub net: Sender<net::Cmd>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
@@ -205,6 +206,8 @@ pub struct App {
     visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
+    /// The windows of Discord whose switches are on show.
+    calling: Vec<isize>,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -266,6 +269,7 @@ impl App {
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
+            discord: os::discord::start(link.post(Msg::Discord)),
             net: net::start(link.post(Msg::Net)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
             light: power::brightness(link.post(Msg::Screens)),
@@ -313,6 +317,7 @@ impl App {
             game: false,
             visible: true,
             listening: None,
+            calling: vec![],
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
@@ -508,6 +513,18 @@ impl App {
             );
         } else if !stats {
             self.cancel(Tick::Stats);
+        }
+        let mut calling = match &self.shown.panel {
+            Some(Panel { what: What::Windows(id), monitor, .. }) => self.st.discord_on(id, *monitor),
+            _ => vec![],
+        };
+        // Their order changes with every click on one of them.
+        calling.sort_unstable();
+        if calling != self.calling {
+            // What was seen the last time may no longer be true.
+            self.st.discord = None;
+            self.calling.clone_from(&calling);
+            let _ = self.to.discord.send(os::discord::Cmd::Watch(calling));
         }
         // The second hand: a running timer, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
@@ -921,6 +938,14 @@ impl App {
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
+            }
+            Msg::Discord(u) => {
+                // It may have been on its way when the preview closed.
+                st.discord = u.voice.filter(|v| self.calling.contains(&v.window));
+                self.dirty |= topic::DISCORD;
+                if u.failed {
+                    self.say("Discord", tr("That did not work"));
+                }
             }
             Msg::Track(t) => {
                 let new = t.as_ref().and_then(|t| t.cover.clone());
