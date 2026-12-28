@@ -225,7 +225,10 @@ fn keychron(hid: &[Coll], out: &mut Vec<Cell>, last: &mut Option<(Cell, Instant)
         m
     };
     let mut there = false;
-    for c in hid.iter().filter(|c| cells::keychron_talks(c.vid, c.pid, c.page, c.input, c.output)) {
+    let mut all: Vec<_> = hid.iter().filter(|c| cells::keychron_talks(c.vid, c.pid, c.page, c.input, c.output)).collect();
+    // On its cable the mouse is there twice, and only there it knows that it charges.
+    all.sort_by_key(|c| matches!(c.pid, 0xD026 | 0xD028));
+    for c in all {
         there = true;
         let Some(dev) = Dev::open(&c.path, true) else { continue };
         let Some(Some((percent, charging))) = talk(&dev, &ask(0xB3, 0x06), 500, cells::keychron) else { continue };

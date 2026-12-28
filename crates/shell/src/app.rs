@@ -216,6 +216,8 @@ pub struct App {
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
+    /// Something was plugged in or out: look at the batteries twice.
+    cells_again: bool,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -322,6 +324,7 @@ impl App {
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
+            cells_again: false,
             pasting: None,
             flight: None,
             shots: Default::default(),
@@ -689,7 +692,9 @@ impl App {
             }
             Tick::Cells => {
                 let _ = self.to.cells.send(());
-                self.after(Tick::Cells, 30_000);
+                // A mouse that left its cable needs a few seconds to find its receiver.
+                let again = std::mem::take(&mut self.cells_again);
+                self.after(Tick::Cells, if again { 4000 } else { 30_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -785,6 +790,13 @@ impl App {
                 self.after(Tick::Display, 400);
             }
             Ev::Display => self.after(Tick::Display, 400),
+            // It is told several times in a row, and to each of our windows.
+            Ev::Devices => {
+                if self.waiting(Tick::Cells) {
+                    self.cells_again = true;
+                    self.later(Tick::Cells, 800);
+                }
+            }
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
