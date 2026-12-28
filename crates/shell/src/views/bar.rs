@@ -387,7 +387,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         f.gap(3.0);
                     }
                     let v = cell.percent as f32 / 100.0;
-                    f.add(22.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, v, if cell.percent <= 20 && !cell.charging { c.bad } else { c.good }, c.track));
+                    f.add(22.0, |ui, r| {
+                        ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, v, if cell.percent <= 20 && !cell.charging { c.bad } else { c.good }, c.track);
+                        if cell.charging {
+                            ui.p.icon(g::BOLT, r, 10.0, c.good);
+                        }
+                    });
                 }
             }
         }
