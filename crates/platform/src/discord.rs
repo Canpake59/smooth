@@ -71,9 +71,17 @@ fn automation() -> Option<IUIAutomation2> {
 
 /// Which of the switches in a window, given by class and name, are mute and deafen. They have no ids, and their names
 /// depend on the language of Discord. But their class starts with a name from its source, and mute comes first.
-/// Anything else than exactly these two means that Discord has changed, and then nothing is guessed.
+/// Some copies of Discord lack that class, and there the English names have to do. Anything else than exactly these two
+/// means that Discord has changed, and then nothing is guessed.
 fn pick(all: &[(String, String)]) -> Option<(usize, usize)> {
     let audio = |c: &str| c.split(' ').any(|t| t.starts_with("audioButton"));
+    if !all.iter().any(|s| audio(&s.0)) {
+        let only = |names: [&str; 2]| {
+            let mut own = all.iter().enumerate().filter(|(_, s)| names.contains(&s.1.as_str())).map(|(i, _)| i);
+            own.next().filter(|_| own.next().is_none())
+        };
+        return Some((only(["Mute", "Unmute"])?, only(["Deafen", "Undeafen"])?));
+    }
     let mut own = all.iter().enumerate().filter(|(_, s)| audio(&s.0));
     let (Some((m, mute)), Some((d, deafen)), None) = (own.next(), own.next(), own.next()) else { return None };
     let swapped = ["Deafen", "Undeafen"].contains(&mute.1.as_str()) || ["Mute", "Unmute"].contains(&deafen.1.as_str());
@@ -206,11 +214,16 @@ mod tests {
         assert_eq!(of(&[("button_9U6LUN buttonColor_9U6LUN", ""), (AUDIO, "Mute"), (AUDIO, "Deafen")]), Some((1, 2)));
         assert_eq!(of(&[(AUDIO, "Stummschalten"), (AUDIO, "Ein- und Ausgabe deaktivieren")]), Some((0, 1)));
         assert_eq!(of(&[(AUDIO, "Unmute"), (AUDIO, "Undeafen")]), Some((0, 1)));
-        // The other way round, too few, too many, or a switch that is only called the same.
+        // The same version elsewhere, also in a call: another switch of the same kind comes first.
+        const PLAIN: &str = "button_Y-8oZW enabled_Y-8oZW button_9OQtot lookBlank_9OQtot";
+        assert_eq!(of(&[(PLAIN, "Something else"), (PLAIN, "Mute"), (PLAIN, "Deafen")]), Some((1, 2)));
+        assert_eq!(of(&[(PLAIN, "Unmute"), (PLAIN, "Undeafen")]), Some((0, 1)));
+        assert_eq!(of(&[(PLAIN, "Stummschalten"), (PLAIN, "Ein- und Ausgabe deaktivieren")]), None);
+        assert_eq!(of(&[(PLAIN, "Mute"), (PLAIN, "Mute"), (PLAIN, "Deafen")]), None);
+        // The other way round, too few, or too many.
         assert_eq!(of(&[(AUDIO, "Deafen"), (AUDIO, "Mute")]), None);
         assert_eq!(of(&[(AUDIO, "Mute")]), None);
         assert_eq!(of(&[(AUDIO, "Mute"), (AUDIO, "Deafen"), (AUDIO, "Mute")]), None);
-        assert_eq!(of(&[("button_1", "Mute"), ("button_1", "Deafen")]), None);
         assert_eq!(of(&[]), None);
     }
 
