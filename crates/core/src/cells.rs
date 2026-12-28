@@ -122,6 +122,58 @@ pub fn hidpp_status(p: &[u8]) -> Option<(u8, bool)> {
     Some((percent, charging))
 }
 
+/// The question for the battery of a headset behind a receiver of the newer Logitech kind ("Centurion"). The receiver
+/// hands it on, so there is a message in the message. Only asks, changes nothing.
+pub fn centurion_ask() -> [u8; 64] {
+    let mut m = [0; 64];
+    // Report, length, flags, the part that hands on, its function, length of what is inside, and inside: feature 4.
+    m[..10].copy_from_slice(&[0x51, 0x08, 0, 0x03, 0x1A, 0, 0x03, 0, 0x04, 0x0A]);
+    m
+}
+
+/// What such a headset says to `centurion_ask`. `Some(None)`: the receiver says that it is switched off. `None`: this
+/// report is about something else, such as that the question was handed on.
+pub fn centurion(r: &[u8]) -> Option<Option<(u8, bool)>> {
+    if r.len() < 13 || r[0] != 0x51 {
+        return None;
+    }
+    if r[1] == 0x05 && r[3] == 0x03 && r[4] == 0 {
+        return (r[6] == 0).then_some(None);
+    }
+    // 1 and 2 are charging, 3 is full.
+    (r[1] == 0x0B && r[3] == 0x03 && r[8] == 0x04 && r[9] == 0x0A && r[10] <= 100).then(|| Some((r[10], matches!(r[12], 1 | 2))))
+}
+
+/// The collection a Keychron mouse, or the receiver of one, answers questions on. Their keyboards have other numbers.
+pub fn keychron_talks(vid: u16, pid: u16, page: u16, input: u16, output: u16) -> bool {
+    matches!(vid, 0x3434 | 0x362D) && pid >> 8 == 0xD0 && page == 0xFFC1 && input == 64 && output == 64
+}
+
+/// What a Keychron mouse says to `B3 06`. `Some(None)`: the receiver cannot reach it, because it sleeps or is on its cable.
+pub fn keychron(r: &[u8]) -> Option<Option<(u8, bool)>> {
+    match r {
+        [0xB4, 0x06, ..] if r.len() > 20 && r[20] & 0x7F <= 100 => Some(Some((r[20] & 0x7F, r[20] & 0x80 != 0))),
+        [0xB6, 0xE4, _, 0x06, ..] => Some(None),
+        _ => None,
+    }
+}
+
+/// Which mouse is connected to a Keychron receiver, from what it says to `B5 03`.
+pub fn keychron_paired(r: &[u8]) -> Option<u16> {
+    let slots = r.get(3..18).filter(|_| r[1] == 0x03)?;
+    slots.chunks(5).find(|s| s[4] == 1).map(|s| u16::from_le_bytes([s[2], s[3]]))
+}
+
+pub fn keychron_name(pid: u16) -> &'static str {
+    match pid {
+        0xD048 | 0xD068 => "Keychron M5",
+        0xD049 => "Keychron M6",
+        0xD06D => "Keychron G4",
+        0xD033 => "Lemokey G1",
+        _ => "Keychron mouse",
+    }
+}
+
 pub fn razer_percent(raw: u8) -> u8 {
     ((raw as u16 * 100 + 127) / 255) as u8
 }
@@ -283,6 +335,40 @@ mod tests {
         r[6] = 0x07;
         r[7] = 0x80;
         assert_eq!(razer_crc(&r), 0x87);
+    }
+
+    #[test]
+    fn a_headset_behind_a_newer_logitech_receiver() {
+        let report = |b: &[u8]| {
+            let mut r = [0u8; 64];
+            r[..b.len()].copy_from_slice(b);
+            r
+        };
+        assert_eq!(centurion(&report(&[0x51, 0x0B, 0, 3, 0x10, 0, 6, 0, 4, 0x0A, 94, 0, 0])), Some(Some((94, false))));
+        assert_eq!(centurion(&report(&[0x51, 0x0B, 0, 3, 0x10, 0, 6, 0, 4, 0x0A, 40, 0, 2])), Some(Some((40, true))));
+        assert_eq!(centurion(&report(&[0x51, 0x05, 0, 3, 0, 0, 0])), Some(None), "switched off");
+        assert_eq!(centurion(&report(&[0x51, 0x05, 0, 3, 0, 0, 1])), None, "just switched on");
+        assert_eq!(centurion(&report(&[0x51, 0x03, 0, 3, 0x1A])), None, "handed on");
+        assert_eq!(centurion(&report(&[0x51, 0x0B, 0, 3, 0x10, 0, 6, 0, 4, 0x01, 94])), None, "for another program");
+        assert_eq!(centurion(&[0x51]), None);
+    }
+
+    #[test]
+    fn a_keychron_mouse() {
+        let mut r = [0u8; 64];
+        (r[0], r[1], r[20]) = (0xB4, 0x06, 0x3D);
+        assert_eq!(keychron(&r), Some(Some((61, false))));
+        r[20] = 0x80 | 77;
+        assert_eq!(keychron(&r), Some(Some((77, true))));
+        r[20] = 0x7F;
+        assert_eq!(keychron(&r), None);
+        assert_eq!(keychron(&[0xB6, 0xE4, 0x02, 0x06, 0]), Some(None));
+        assert_eq!(keychron(&[0xB4]), None);
+        assert_eq!(keychron_paired(&[0xB5, 3, 0, 0, 0, 0, 0, 0, 0x34, 0x34, 0x48, 0xD0, 1, 0, 0, 0, 0, 0]), Some(0xD048));
+        assert_eq!(keychron_paired(&[0xB5, 3, 0]), None);
+        assert_eq!(keychron_name(0xD048), "Keychron M5");
+        assert!(keychron_talks(0x3434, 0xD028, 0xFFC1, 64, 64));
+        assert!(!keychron_talks(0x3434, 0x0433, 0xFFC1, 64, 64), "a keyboard");
     }
 
     #[test]

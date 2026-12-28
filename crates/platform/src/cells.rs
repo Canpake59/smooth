@@ -10,20 +10,28 @@ use windows::Win32::System::LibraryLoader::*;
 pub fn start(post: Post<Vec<Cell>>) -> Sender<()> {
     let (tx, rx) = channel();
     crate::util::thread("cells", move || {
+        let mut mouse = None;
         while rx.recv().is_ok() {
             while rx.try_recv().is_ok() {}
-            post(read());
+            post(look(&mut mouse));
         }
     });
     tx
 }
 
 pub fn read() -> Vec<Cell> {
+    look(&mut None)
+}
+
+/// `mouse` is the last level of a Keychron mouse, and when that was.
+fn look(mouse: &mut Option<(Cell, Instant)>) -> Vec<Cell> {
     let hid = hid::list();
     let mut out = vec![];
     bluetooth(&mut out);
     playstation(&hid, &mut out);
     logitech(&hid, &mut out);
+    centurion(&hid, &mut out);
+    keychron(&hid, &mut out, mouse);
     razer(&hid, &mut out);
     hyperx(&hid, &mut out);
     steelseries(&hid, &mut out);
@@ -181,6 +189,61 @@ fn hidpp_call(short: &Dev, long: Option<&Dev>, idx: u8, feat: u8, func: u8, para
         }
     }
     Said::Nothing
+}
+
+/// Write `asked` and read until `answer` knows a report.
+fn talk<T>(dev: &Dev, asked: &[u8], ms: u64, answer: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+    if !dev.write(asked) {
+        return None;
+    }
+    let until = Instant::now() + Duration::from_millis(ms);
+    let mut buf = [0u8; 64];
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        let n = dev.read(&mut buf, left.as_millis() as u32 + 1)?;
+        if let Some(a) = answer(&buf[..n.min(buf.len())]) {
+            return Some(a);
+        }
+    }
+    None
+}
+
+/// The PRO X 2 headset does not speak HID++.
+fn centurion(hid: &[Coll], out: &mut Vec<Cell>) {
+    for c in hid.iter().filter(|c| c.vid == 0x046D && c.pid == 0x0AF7 && c.page == 0xFFA0 && c.output == 64) {
+        let Some(dev) = Dev::open(&c.path, true) else { continue };
+        if let Some(Some((percent, charging))) = talk(&dev, &cells::centurion_ask(), 1500, cells::centurion) {
+            push(out, format!("logi:{:04x}:{:04x}", c.vid, c.pid), "PRO X 2 LIGHTSPEED".into(), Kind::Headset, percent, charging, false);
+            return;
+        }
+    }
+}
+
+fn keychron(hid: &[Coll], out: &mut Vec<Cell>, last: &mut Option<(Cell, Instant)>) {
+    let ask = |a: u8, b: u8| {
+        let mut m = [0u8; 64];
+        (m[0], m[1]) = (a, b);
+        m
+    };
+    let mut there = false;
+    for c in hid.iter().filter(|c| cells::keychron_talks(c.vid, c.pid, c.page, c.input, c.output)) {
+        there = true;
+        let Some(dev) = Dev::open(&c.path, true) else { continue };
+        let Some(Some((percent, charging))) = talk(&dev, &ask(0xB3, 0x06), 500, cells::keychron) else { continue };
+        let mut name = cells::keychron_name(c.pid);
+        if matches!(c.pid, 0xD026 | 0xD028) {
+            let paired = talk(&dev, &ask(0xB5, 0x03), 500, cells::keychron_paired);
+            name = cells::keychron_name(paired.unwrap_or(0));
+        }
+        let cell = Cell { id: format!("keychron:{:04x}:{:04x}", c.vid, c.pid), name: name.into(), kind: Kind::Mouse, percent, charging, coarse: false };
+        *last = Some((cell.clone(), Instant::now()));
+        out.push(cell);
+        return;
+    }
+    // It sleeps after a few minutes and then says nothing. Its level is still what it was.
+    match last {
+        Some((cell, at)) if there && at.elapsed() < Duration::from_secs(3600) => out.push(Cell { charging: false, ..cell.clone() }),
+        _ => *last = None,
+    }
 }
 
 fn razer(hid: &[Coll], out: &mut Vec<Cell>) {
