@@ -153,6 +153,11 @@ impl App {
                 // Automatic checks leave the calls of the user alone.
                 if !self.run.hands_off {
                     let _ = self.to.discord.send(discord::Cmd::Set(window, action, on, Instant::now()));
+                    // Discord takes a moment. What it says then counts, also if it did not work.
+                    if let Some(v) = self.st.discord.as_mut().filter(|v| v.window == window) {
+                        *v.switch(action) = on;
+                        self.dirty |= topic::DISCORD;
+                    }
                 }
             }
             Act::Timer(s) => self.timer(s, false),

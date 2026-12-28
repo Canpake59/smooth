@@ -29,6 +29,12 @@ impl Voice {
             Action::Deafen => self.deafened,
         }
     }
+    pub fn switch(&mut self, a: Action) -> &mut bool {
+        match a {
+            Action::Mute => &mut self.muted,
+            Action::Deafen => &mut self.deafened,
+        }
+    }
 }
 
 pub enum Cmd {
