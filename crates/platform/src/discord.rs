@@ -82,11 +82,15 @@ fn automation() -> Option<IUIAutomation2> {
 fn pick(all: &[(String, String)]) -> Option<(usize, usize)> {
     let audio = |c: &str| c.split(' ').any(|t| t.starts_with("audioButton"));
     if !all.iter().any(|s| audio(&s.0)) {
-        let only = |names: [&str; 2]| {
-            let mut own = all.iter().enumerate().filter(|(_, s)| names.contains(&s.1.as_str())).map(|(i, _)| i);
+        // The first class is what kind of button it is. The others can change with its state.
+        let kind = |i: usize| all[i].0.split(' ').next();
+        let only = |names: [&str; 2], like: Option<usize>| {
+            let mut own = all.iter().enumerate().filter(|(i, s)| names.contains(&s.1.as_str()) && like.is_none_or(|l| kind(*i) == kind(l))).map(|(i, _)| i);
             own.next().filter(|_| own.next().is_none())
         };
-        return Some((only(["Mute", "Unmute"])?, only(["Deafen", "Undeafen"])?));
+        // Videos and streams have a switch called mute as well. The one meant here looks like the one for deafen.
+        let deafen = only(["Deafen", "Undeafen"], None)?;
+        return Some((only(["Mute", "Unmute"], Some(deafen))?, deafen));
     }
     let mut own = all.iter().enumerate().filter(|(_, s)| audio(&s.0));
     let (Some((m, mute)), Some((d, deafen)), None) = (own.next(), own.next(), own.next()) else { return None };
@@ -226,6 +230,12 @@ mod tests {
         assert_eq!(of(&[(PLAIN, "Unmute"), (PLAIN, "Undeafen")]), Some((0, 1)));
         assert_eq!(of(&[(PLAIN, "Stummschalten"), (PLAIN, "Ein- und Ausgabe deaktivieren")]), None);
         assert_eq!(of(&[(PLAIN, "Mute"), (PLAIN, "Mute"), (PLAIN, "Deafen")]), None);
+        // With a stream on show, which has a switch of its own.
+        assert_eq!(of(&[(PLAIN, "Something else"), (PLAIN, "Mute"), (PLAIN, "Deafen"), ("button_25pEyg", "Mute")]), Some((1, 2)));
+        assert_eq!(of(&[("button_25pEyg", "Unmute"), (PLAIN, "Mute"), (PLAIN, "Deafen")]), Some((1, 2)));
+        assert_eq!(of(&[("button_25pEyg", "Mute"), (PLAIN, "Deafen")]), None);
+        // One that is on may look different.
+        assert_eq!(of(&[("button_Y-8oZW enabled_Y-8oZW red_x", "Unmute"), (PLAIN, "Deafen"), ("button_25pEyg", "Mute")]), Some((0, 1)));
         // The other way round, too few, or too many.
         assert_eq!(of(&[(AUDIO, "Deafen"), (AUDIO, "Mute")]), None);
         assert_eq!(of(&[(AUDIO, "Mute")]), None);
